@@ -52,8 +52,8 @@ export async function getapikey() {
   }
 
   try {
-    const response = axios.get("https://api.groq.com/openai/v1/models", {
-      Authorization: `Bearer ${apikey}`,
+    const response = await axios.get("https://api.groq.com/openai/v1/models", {
+      headers: { Authorization: `Bearer ${apikey}` },
     });
 
     return {
