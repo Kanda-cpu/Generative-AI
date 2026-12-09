@@ -2,7 +2,6 @@ import fs from "fs/promises";
 import { HOME_DIR, CONFIG_DIR } from "./constant.js";
 import path from "path";
 import axios from "axios";
-import { error } from "console";
 
 // this will return the content of the settings files  (if it dosent exist then creates one )
 export async function getSettingFile() {

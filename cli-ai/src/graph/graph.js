@@ -5,7 +5,7 @@ import rl from "../utils/readline.js";
 import { HumanMessage } from "langchain";
 
 const stateformat = z.object({
-  messahes: z.array(z.any()),
+  messages: z.array(z.any()),
 });
 
 const graph = new StateGraph(stateformat)
@@ -22,6 +22,4 @@ export default async function initgraph() {
       messages: [new HumanMessage(userinput)],
     });
   }
-
-  console.log("[AI] : ", response);
 }
