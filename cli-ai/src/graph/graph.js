@@ -23,8 +23,12 @@ export default async function initgraph() {
 
   while (true) {
     const userinput = await rl.question("[user] : ");
+    
 
     messages.push(new HumanMessage(userinput));
+    if(userinput.trim().toLocaleLowerCase()==="exit"){
+      break;
+    }
 
     // this transfer the data to the lln node in the form of state
     const response = await graph.invoke({
