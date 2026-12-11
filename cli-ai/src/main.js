@@ -1,4 +1,4 @@
-import initgraph from "./graph/graph.js";
+import initgraph from "./ai/graph/graph.js";
 import { getSettingFile, saveapikey, getapikey } from "./utils/file.utils.js";
 import rl from "./utils/readline.js";
 
@@ -22,7 +22,6 @@ async function main() {
 
   const userapikey = response.apikey;
 
-  console.log("Your api key -> ", userapikey);
   await initgraph();
 
   rl.close();
