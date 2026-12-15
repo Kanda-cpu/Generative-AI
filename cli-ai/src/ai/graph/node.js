@@ -2,6 +2,9 @@ import { ChatGroq } from "@langchain/groq";
 import { getapikey } from "../../utils/file.utils.js";
 import { upsertfiles, readfiles, listallfiles } from "../tools/files.tools.js";
 import * as filetools from "../tools/files.tools.js";
+import rl from "../../utils/readline.js";
+import { ToolMessage } from "langchain";
+
 const { apikey } = await getapikey();
 
 export async function LLM_Node(state) {
@@ -31,22 +34,62 @@ export async function LLM_Node(state) {
 
   process.stdout.write("\n\n");
 
+  // console.log("1-> clanker response ", clanker_response);
+
   return {
     messages: [...state.messages, clanker_response],
   };
 }
 
-// handles the tool calls from ai/LLM
 export async function toolnode(state) {
-  const messages = state.messages;
-  const lastmessages = state.messages[state.messages.length - 1];
-  const toolcalls = lastmessages.tool_calls ?? [];
+  const lastMessage = state.messages[state.messages.length - 1];
 
-  const toolresult = await Promise.all(
-    toolcalls.map(async (toolcall) => {
-      return await filetools[toolcall.name].invoke(toolcall);
-    }),
-  );
+  const toolcalls = lastMessage.tool_calls;
+
+  const toolresult = [];
+
+  for (const toolcall of toolcalls) {
+    switch (toolcall.name) {
+      case "upsertfiles": {
+        process.stdout.write(`[Tool] : Creating/updating files\n\n`);
+
+        const userinput = await rl.question(
+          "Do you want to continue (YES/NO)? ",
+        );
+
+        if (userinput.toLowerCase() !== "yes") {
+          toolresult.push(
+            new ToolMessage({
+              content: "User aborted the file action",
+              tool_call_id: toolcall.id,
+            }),
+          );
+
+          break;
+        }
+
+        const result = await filetools.upsertfiles.invoke(toolcall.args);
+
+        toolresult.push(
+          new ToolMessage({
+            content: JSON.stringify(result),
+            tool_call_id: toolcall.id,
+          }),
+        );
+
+        break;
+      }
+
+      default: {
+        toolresult.push(
+          new ToolMessage({
+            content: `Unknown tool: ${toolcall.name}`,
+            tool_call_id: toolcall.id,
+          }),
+        );
+      }
+    }
+  }
 
   return {
     messages: [...state.messages, ...toolresult],
