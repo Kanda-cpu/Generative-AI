@@ -20,8 +20,6 @@ async function main() {
     return main();
   }
 
-  const userapikey = response.apikey;
-
   await initgraph();
 
   rl.close();
