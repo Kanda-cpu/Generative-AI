@@ -10,6 +10,7 @@ export async function LLM_Node(state) {
   const model = new ChatGroq({
     model: "openai/gpt-oss-120b",
     apiKey: apikey,
+    
     // apiKey: (await getapikey()).apikey,
 
     //     1. getapikey() → Calls the function.
@@ -33,7 +34,6 @@ export async function LLM_Node(state) {
 
   process.stdout.write("\n\n");
 
-  // console.log("1-> clanker response ", clanker_response);
 
   return {
     messages: [...state.messages, clanker_response],
@@ -119,11 +119,13 @@ export async function toolnode(state) {
       }
 
       default: {
-        toolresult.push(
-          new ToolMessage({
-            content: `Unknown tool: ${toolcall.name}`,
-            tool_call_id: toolcall.id,
-          }),
+        process.stdout.write(
+          toolresult.push(
+            new ToolMessage({
+              content: `Unknown tool: ${toolcall.name}`,
+              tool_call_id: toolcall.id,
+            }),
+          ),
         );
       }
     }
