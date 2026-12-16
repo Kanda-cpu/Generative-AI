@@ -5,9 +5,8 @@ import * as filetools from "../tools/files.tools.js";
 import rl from "../../utils/readline.js";
 import { ToolMessage } from "langchain";
 
-const { apikey } = await getapikey();
-
 export async function LLM_Node(state) {
+  const { apikey } = await getapikey();
   const model = new ChatGroq({
     model: "openai/gpt-oss-120b",
     apiKey: apikey,
@@ -41,10 +40,17 @@ export async function LLM_Node(state) {
   };
 }
 
+// handles the tool calls from ai/llm
 export async function toolnode(state) {
   const lastMessage = state.messages[state.messages.length - 1];
 
   const toolcalls = lastMessage.tool_calls;
+
+  // const toolresult = await Promise.all(
+  //   toolcalls.map(async (toolcall) => {
+  //     return await filetools[toolcall.name].invoke(toolcall);
+  //   }),
+  // );
 
   const toolresult = [];
 
@@ -77,6 +83,38 @@ export async function toolnode(state) {
           }),
         );
 
+        break;
+      }
+
+      case "readfiles": {
+        process.stdout.write(
+          `[TOOL] : Reading Files ${JSON.stringify(toolcall.args.files.map((f) => f.path))} \n\n`,
+        );
+
+        const result = await filetools.readfiles.invoke(toolcall.args);
+
+        toolresult.push(
+          new ToolMessage({
+            content: JSON.stringify(result),
+            tool_call_id: toolcall.id,
+          }),
+        );
+        break;
+      }
+
+      case "listallfiles": {
+        process.stdout.write(
+          `[TOOL] : Listing files in ${toolcall.args.folder}\n\n`,
+        );
+
+        const result = await filetools.listallfiles.invoke(toolcall.args);
+
+        toolresult.push(
+          new ToolMessage({
+            content: result, // already a string
+            tool_call_id: toolcall.id,
+          }),
+        );
         break;
       }
 
