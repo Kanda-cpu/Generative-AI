@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "dotenv/config"; 
 import { PDFParse } from "pdf-parse";
 import fs from "fs/promises";
 import { RecursiveCharacterTextSplitter } from "@langchain/textsplitters";
@@ -55,9 +55,3 @@ await index.documents.upsert({
     };
   }),
 });
-
-// console.log("Upsert completed:", index);
-
-// const stats = await index.describeIndexStats();
-
-// console.log("Index statistics:", stats);
