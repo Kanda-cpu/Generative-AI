@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { ChatCohere, CohereEmbeddings } from "@langchain/cohere";
 import { Pinecone } from "@pinecone-database/pinecone";
+import { HumanMessage, ToolMessage, AIMessage } from "langchain";
 
 // initialize chat model
 const model = new ChatCohere({
@@ -14,7 +15,7 @@ const emdedding = new CohereEmbeddings({
   model: "embed-v5.0-fast",
 });
 
-const userinput = "how was arav's first job";
+const userinput = "how was the arav's first job experience";
 // converts questuion into vector
 const vector = await emdedding.embedQuery(userinput);
 
@@ -30,7 +31,7 @@ const index = pc.Index({
 
 // search documents
 const result = await index.documents.search({
-  topK: 5,
+  topK: 3,
   scoreBy: [
     {
       type: "dense_vector",
@@ -41,4 +42,19 @@ const result = await index.documents.search({
   includeFields: ["content"],
 });
 
-console.log(result);
+// passing the rag result to the user
+const message = [];
+
+message.push(new HumanMessage(userinput));
+
+message.push(
+  new ToolMessage({
+    content: JSON.stringify(result),
+  }),
+);
+
+const clanker_response = await model.stream(message);
+
+for await (const chunk of clanker_response) {
+  process.stdout.write(chunk.content);
+}
