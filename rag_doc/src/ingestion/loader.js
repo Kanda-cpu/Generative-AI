@@ -44,4 +44,3 @@ export async function loadpdf() {
 
   return docs;
 }
-loadpdf();
