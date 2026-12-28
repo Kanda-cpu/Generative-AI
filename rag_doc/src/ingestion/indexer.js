@@ -8,7 +8,7 @@ export async function upsertChunksToPinecone() {
     apiKey: process.env.pinecone,
   });
 
-  const index = pc.Index({
+  const Index = pc.Index({
     name: "test",
     host: "https://test-b7ohmft.svc.aped-4627-b74a.pinecone.io",
   });
@@ -18,22 +18,22 @@ export async function upsertChunksToPinecone() {
 
   const texts = chunk_data.map((chunk) => chunk.splitted_txt_data);
 
-  const metadata = chunk_data.map((metadata) => metadata.metadata);
-
   const embeddings = await embedding_model.embedDocuments(texts);
 
   const vectors = chunk_data.map((chunk, index) => ({
     _id: `chunk${index}`,
-    content: chunk.splitted_txt_data, // changed
-    embedding: embeddings[index], // changed
-    source: chunk.metadata.source, // changed: no metadata wrapper
+    content: chunk.splitted_txt_data,
+    embedding: embeddings[index],
+    source: chunk.metadata.source,
     pageNumber: chunk.metadata.pageNumber,
     chunkIndex: chunk.metadata.chunkIndex,
   }));
 
-  await index.namespace("__default__").documents.upsert({ documents: vectors }); // changed
+  await Index.documents.upsert({ documents: vectors });
 }
-upsertChunksToPinecone();
+
+upsertChunksToPinecone()
+
 // the o/p of the loop of splitter.js
 //   [
 //   // PDF 1
