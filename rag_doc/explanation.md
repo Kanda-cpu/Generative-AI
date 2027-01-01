@@ -80,8 +80,9 @@ The project uses:
          |
          v
       Pinecone
-  Search using dense vector
-  Return top 3 matches
+  Run text + dense-vector search
+  Fuse ranked results with RRF
+  Return top 3 fused matches
          |
          v
   Build messages:
@@ -207,27 +208,157 @@ context and identify where it originated.
 
 ### 3.5 Dense-vector retrieval
 
-The retrieval code sends Pinecone a dense-vector search request:
+Dense retrieval searches by semantic similarity. The query text is first
+converted into a dense embedding vector, and Pinecone compares it with the
+vectors stored in each chunk's `embedding` field.
 
-``` js
-scoreBy: [
-  {
-    type: "dense_vector",
-    fields: ["embedding"],
-    values: vector,
-  },
-],
+In this project, the query vector is generated with:
+
+```js
+const vector = await embedding_model.embedQuery(userinput);
 ```
 
-The `values` are the embedding of the user's question. Pinecone compares
-that query vector with the stored values in the `embedding` field.
+The vector is then used in one of the two search strategies in the hybrid
+request:
 
-`topK: 3` asks Pinecone for up to three matching results. This is a
-retrieval limit, not a guarantee that three useful passages will always
-exist.
+```js
+{
+  type: "dense_vector",
+  fields: ["embedding"],
+  values: vector,
+}
+```
 
-The current implementation uses dense-vector search. It does not
-implement keyword/BM25 search or hybrid search in the supplied code.
+Dense retrieval can find conceptually related passages even when they do
+not repeat the exact words in the question. For example, a question about
+"staff time off" may retrieve a passage that uses the phrase "employee
+leave policy" if the meanings are close in the embedding space.
+
+### 3.6 Text / keyword retrieval
+
+The other retrieval strategy in the current code is text search:
+
+```js
+{
+  type: "text",
+  fields: ["content"],
+  query: userinput,
+}
+```
+
+This sends the original, unembedded user question to Pinecone and asks it
+to search the `content` field. It provides a lexical/text-matching signal:
+terms and phrases in the query can help find passages that contain
+matching wording.
+
+Text retrieval is useful for exact names, identifiers, technical terms,
+product codes, or phrases where the actual wording matters. It can be less
+helpful when the question and document use very different vocabulary.
+
+This code does not configure a separate keyword engine in the application
+or show a custom BM25 implementation. It delegates the `type: "text"`
+search behavior to Pinecone's document-search API.
+
+### 3.7 What is hybrid search?
+
+Hybrid search combines multiple retrieval signals instead of relying on
+only one. This implementation combines:
+
+1. **Text search** over `content`, using the original `userinput`.
+2. **Dense-vector search** over `embedding`, using the Cohere query vector.
+
+The two searches look at the same stored chunk documents, but they rank
+those documents using different evidence.
+
+```text
+                    USER QUESTION
+                          |
+             +------------+------------+
+             |                         |
+             v                         v
+      Original question          Cohere embedQuery()
+             |                         |
+             v                         v
+       TEXT SEARCH              DENSE-VECTOR SEARCH
+       field: content            field: embedding
+             |                         |
+             v                         v
+       Text ranking              Semantic ranking
+             |                         |
+             +------------+------------+
+                          |
+                          v
+                 RECIPROCAL RANK FUSION
+                          |
+                          v
+                Combined ranked results
+                          |
+                          v
+                    Top 3 matches
+```
+
+This is useful because lexical and semantic retrieval have complementary
+strengths:
+
+- Text search can surface an exact term or phrase that semantic retrieval
+  might rank lower.
+- Dense retrieval can surface a semantically relevant passage even when
+  it uses different wording from the question.
+- Combining the two rankings can improve recall and make retrieval less
+dependent on one matching strategy.
+
+Hybrid search does not mean that the two query strings are concatenated,
+nor that the model runs twice. Pinecone receives both scoring
+instructions in the same `documents.search()` request.
+
+### 3.8 Reciprocal Rank Fusion (RRF)
+
+The code combines the two ranked result lists with:
+
+```js
+fusion: {
+  type: "rrf",
+  includeScores: true,
+},
+```
+
+RRF stands for **Reciprocal Rank Fusion**. Instead of directly adding raw
+scores from different retrieval systems—which may use different score
+scales—RRF combines results using their positions (ranks) in each list.
+
+The general idea is:
+
+\[
+RRF(d) = \sum_{r \in R} \frac{1}{k + rank_r(d)}
+\]
+
+Where:
+
+- `d` is a candidate document/chunk.
+- `R` is the set of ranked result lists (text and dense-vector here).
+- `rank_r(d)` is the position of that chunk in a particular result list.
+- `k` is a smoothing constant used by the RRF method. The supplied code
+does not set it explicitly, so the API's configured/default behavior
+applies.
+
+A chunk appearing near the top of both lists receives contributions from
+both rankings and is likely to receive a stronger fused rank. A chunk
+appearing in only one list can still be included, but it receives a
+contribution from only that list. RRF therefore rewards agreement without
+requiring the two search methods to produce directly comparable raw
+scores.
+
+`includeScores: true` asks Pinecone to include score information in the
+fused search response. It does not mean the application is manually
+calculating or thresholding those scores.
+
+### 3.9 The final retrieval limit
+
+The request sets `topK: 3`, so the application asks Pinecone for up to
+three results after applying the configured search/fusion behavior. It is
+a retrieval limit, not a guarantee that three useful passages will
+always exist. The current code does not apply an additional relevance
+threshold after Pinecone returns the results.
 
 ------------------------------------------------------------------------
 
@@ -705,39 +836,47 @@ configuration keeps the two representations in the same semantic space.
 
 ### Step 2: Search Pinecone
 
-``` js
+```js
 const result = await index.documents.search({
   topK: 3,
   scoreBy: [
+    {
+      type: "text",
+      fields: ["content"],
+      query: userinput,
+    },
     {
       type: "dense_vector",
       fields: ["embedding"],
       values: vector,
     },
   ],
-  includeFields: ["content"],
+  fusion: {
+    type: "rrf",
+    includeScores: true,
+  },
+  includeFields: ["content", "source", "pageNumber", "chunkIndex"],
 });
 ```
 
-The request asks Pinecone to search the `embedding` field using the
-query vector.
+This is the hybrid-search request. Both retrieval strategies are
+specified in the `scoreBy` array:
 
--   `topK: 3` requests up to three top matches.
--   `type: "dense_vector"` specifies dense-vector scoring.
--   `fields: ["embedding"]` identifies the vector field to search.
--   `values: vector` supplies the question embedding.
--   `includeFields: ["content"]` asks for the content field to be
-    included in the results.
+- `type: "text"` searches the `content` field using the original
+  question string in `query: userinput`.
+- `type: "dense_vector"` searches the `embedding` field using the query
+  embedding in `values: vector`.
+- `fusion.type: "rrf"` asks Pinecone to combine the ranked results with
+  Reciprocal Rank Fusion.
+- `fusion.includeScores: true` asks the response to include score
+  information.
+- `topK: 3` asks for up to three final results.
+- `includeFields` asks Pinecone to return the chunk text and its source,
+  page number, and chunk index.
 
-The resulting `result` is the retrieved data that will be supplied to
-the language model.
-
-**Metadata note:** The indexer stores `source`, `pageNumber`, and
-`chunkIndex`, but this retrieval request explicitly asks to include only
-`content`. As written, the model context is not deliberately populated
-with those metadata fields. If the application later needs source/page
-references in its answer, request those fields too and format them into
-the context.
+The returned `result` is then serialized into the system message and
+supplied to the language model. The source/page metadata is now requested
+by the retriever, unlike the earlier dense-only version of this file.
 
 ### Step 3: Build model messages
 
@@ -846,21 +985,24 @@ retrieval.
 18. `retrival.js` initializes the Groq chat model, Cohere embedding
     model, Pinecone client/index, and terminal input.
 19. The user enters a question.
-20. `embedQuery(userinput)` converts the question into a vector.
-21. Pinecone searches the stored `embedding` field.
-22. Pinecone returns up to three matching records, with `content`
-    requested.
-23. The retriever creates a system message containing the search result
+20. `embedQuery(userinput)` converts the question into a dense vector.
+21. The retriever sends Pinecone the original question for text search
+    over `content` and the query vector for dense search over `embedding`.
+22. Pinecone produces text and semantic rankings and combines them with
+    Reciprocal Rank Fusion (RRF).
+23. Pinecone returns up to three fused matches and the requested fields:
+    `content`, `source`, `pageNumber`, and `chunkIndex`.
+24. The retriever creates a system message containing the search result
     and a human message containing the question.
 
 ### Phase E --- context to generated answer
 
-24. The messages are passed to `model.stream(message)`.
-25. The model generates a response using the supplied context and
+25. The messages are passed to `model.stream(message)`.
+26. The model generates a response using the supplied context and
     question.
-26. The application consumes the response stream.
-27. Each output chunk is printed to the terminal.
-28. The program waits for the next question and repeats the retrieval
+27. The application consumes the response stream.
+28. Each output chunk is printed to the terminal.
+29. The program waits for the next question and repeats the retrieval
     process.
 
 ------------------------------------------------------------------------
@@ -901,8 +1043,13 @@ this project.
 -   Embeds chunk text with Cohere `embed-v4.0`.
 -   Upserts chunk content, embeddings, and metadata to Pinecone.
 -   Accepts repeated questions in a terminal loop.
--   Embeds each question and performs dense-vector retrieval.
--   Retrieves up to three matches.
+-   Embeds each question for dense-vector retrieval.
+-   Performs text search over the chunk `content` field using the raw
+    question.
+-   Combines text and dense-vector rankings using Reciprocal Rank Fusion
+    (RRF).
+-   Retrieves up to three fused matches, including content and source/page
+    metadata.
 -   Sends retrieved results and the user's question to a Groq chat
     model.
 -   Streams the model output to the terminal.
@@ -913,8 +1060,9 @@ this project.
 -   Conversation memory or chat history.
 -   Follow-up question rewriting using earlier turns.
 -   Source citations in the generated answer.
--   Explicit source/page metadata formatting in the prompt.
--   Keyword search or hybrid retrieval.
+-   Explicit source/page metadata formatting in the prompt (the metadata
+    is retrieved, but the current code serializes the full result object
+    rather than formatting source labels as a dedicated citation layout).
 -   Reranking of retrieved chunks.
 -   A relevance-score threshold or a no-results policy.
 -   PDF upload through an API or user interface.
@@ -930,6 +1078,33 @@ boundaries of the current implementation and useful areas to consider as
 the system grows.
 
 ------------------------------------------------------------------------
+
+## Hybrid-search implementation note
+
+The previous retrieval implementation used only the dense-vector signal.
+The updated `retrieval(3).js` now supplies two signals to Pinecone in one
+search request:
+
+| Signal | Pinecone search type | Query input | Stored field |
+|---|---|---|---|
+| Lexical/text | `text` | Original `userinput` | `content` |
+| Semantic | `dense_vector` | Cohere `embedQuery()` vector | `embedding` |
+
+Pinecone combines the ranked lists with RRF. The application does not
+manually merge arrays or add the two raw scores. It also requests
+`content`, `source`, `pageNumber`, and `chunkIndex` in the result.
+
+The ingestion pipeline did not need to be changed for this retrieval
+update: the indexer already stores both the text field (`content`) and
+the dense vector field (`embedding`). The hybrid query can therefore use
+the two representations already present in the indexed documents.
+
+One important distinction: the current implementation performs hybrid
+retrieval, but it does not yet rerank the fused results with a separate
+cross-encoder, filter them with a custom score threshold, or turn the
+metadata into formal source citations.
+
+---
 
 ## 8. Engineering review: important limitations and improvements
 
@@ -963,13 +1138,15 @@ re-indexed.
 
 ### 8.2 Include metadata in retrieval when it is needed
 
-The indexer stores `source`, `pageNumber`, and `chunkIndex`, but
-retrieval currently requests only `content`.
+The indexer stores `source`, `pageNumber`, and `chunkIndex`, and the
+updated retrieval request now includes all three fields in
+`includeFields`, along with `content`.
 
-If the product needs answers such as "this came from Northstar Company
-Policies, page 4," the retrieval stage must request those metadata
-fields and include them in the context passed to the model. Storing
-metadata alone does not make it appear in the prompt.
+That means the metadata is available in the returned search result and
+is included in the serialized context sent to the model. However, the
+application does not yet format these fields into explicit, human-readable
+citations such as "Northstar Company Policies, page 4." Retrieving
+metadata and generating reliable citations are separate steps.
 
 ### 8.3 Format retrieved context instead of serializing the whole result
 
@@ -1234,9 +1411,12 @@ each page into overlapping chunks, embeds the chunks with Cohere, and
 upserts the chunk text, vectors, and metadata into Pinecone.
 
 Its retrieval path accepts a user question, embeds it with the same
-Cohere model, performs dense-vector search in Pinecone for up to three
-matches, places the returned result and question into LangChain
-messages, and streams the Groq chat model's response to the terminal.
+Cohere model, and sends Pinecone both a text-search request over `content`
+and a dense-vector request over `embedding`. Pinecone fuses the two
+ranked result lists using Reciprocal Rank Fusion (RRF) and returns up to
+three matches with content and source/page metadata. The retriever places
+the returned result and question into LangChain messages, then streams
+the Groq chat model's response to the terminal.
 
 The key architectural separation is:
 
@@ -1244,7 +1424,8 @@ The key architectural separation is:
 -   **Splitter:** page text to traceable chunks.
 -   **Embedding configuration:** text to vectors.
 -   **Indexer:** chunks and vectors to Pinecone.
--   **Retriever:** question vector to relevant stored passages.
+-   **Retriever:** original question + query vector to text and semantic
+    search, then RRF-fused passages.
 -   **LLM configuration:** creates the chat model.
 -   **Inputs:** handles terminal questions.
 -   **Generation:** combines retrieved context with the question and

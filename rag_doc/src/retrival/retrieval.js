@@ -36,13 +36,25 @@ const retrival = async () => {
       const result = await index.documents.search({
         topK: 3,
         scoreBy: [
+          // 1. Keyword-based retrieval
+          {
+            type: "text",
+            fields: ["content"],
+            query: userinput,
+          },
+          // semantic retrival (dense)
           {
             type: "dense_vector",
             fields: ["embedding"],
             values: vector,
           },
         ],
-        includeFields: ["content"],
+        // combine both
+        fusion: {
+          type: "rrf",
+          includeScores: true,
+        },
+        includeFields: ["content", "source", "pageNumber", "chunkIndex"],
       });
 
       const message = [
